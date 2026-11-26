@@ -1,0 +1,67 @@
+# erstellt die infrastruktur aus ws3/main.tf
+name: Terraform Apply
+
+# nur manuell startbar (actions-tab -> run workflow)
+on:
+  workflow_dispatch:
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ws3   # terraform-code von workshop 3
+    steps:
+      # repository-inhalt auf den runner holen
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # aws-zugangsdaten aus den github secrets setzen (learner lab, daher mit session token)
+      - name: AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: us-east-1
+
+      # bucket-name aus der aws konto-id bilden, damit er weltweit eindeutig ist
+      - name: State-Bucket bestimmen
+        run: echo "TF_STATE_BUCKET=tf-state-abdel-sa-$(aws sts get-caller-identity --query Account --output text)" >> "$GITHUB_ENV"
+
+      # s3-bucket für den terraform state anlegen, falls es ihn noch nicht gibt
+      - name: State-Bucket anlegen
+        run: |
+          if aws s3api head-bucket --bucket "$TF_STATE_BUCKET" 2>/dev/null; then
+            echo "bucket existiert schon"
+          else
+            aws s3api create-bucket --bucket "$TF_STATE_BUCKET"
+            aws s3api put-bucket-versioning --bucket "$TF_STATE_BUCKET" --versioning-configuration Status=Enabled
+          fi
+
+      # terraform auf dem runner installieren
+      - name: Terraform installieren
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+
+      # provider laden und mit dem s3-backend verbinden (dort liegt der state)
+      - name: Terraform Init
+        run: >
+          terraform init
+          -backend-config="bucket=${TF_STATE_BUCKET}"
+          -backend-config="key=ws3/terraform.tfstate"
+          -backend-config="region=us-east-1"
+          -backend-config="use_lockfile=true"
+
+      # zeigt, was erstellt wird
+      - name: Terraform Plan
+        run: terraform plan -input=false
+
+      # erstellt alles ohne nachfrage (im workflow kann niemand "yes" tippen)
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -input=false
+
+      # dns-adresse des load balancers ausgeben
+      - name: Load Balancer DNS
+        run: terraform output -raw lb_dns_name
